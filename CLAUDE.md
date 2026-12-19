@@ -120,6 +120,11 @@ smart-lab и dohod пересчитывают старые выплаты под
   самого ожидающего цикла, и `until ! pgrep -f …` не кончается никогда (провисел часы, пока не убил вручную).
 - Сеть в песочнице может быть закрыта — проверить `curl -s https://iss.moex.com/iss/index.json`
   до долгих прогонов.
+- **С 2026-11-24 `iss.moex.com` использует цепочку Russian Trusted Root CA (Минцифры)**, которой
+  нет в стандартном хранилище Linux (`x509: certificate signed by unknown authority`). Корневой
+  сертификат (SHA-256 `d26d2d02…8ecf31`, до 2032-02-27) встроен в
+  `internal/infra/moexiss/russian_trusted_root_ca.pem` и добавляется только в `RootCAs` клиента
+  `moexiss`; проверка TLS не отключается (`TestHTTPClientПроверяетTLS`).
 
 ## Код
 

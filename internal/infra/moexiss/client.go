@@ -6,6 +6,9 @@
 package moexiss
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	_ "embed"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -22,6 +25,9 @@ import (
 
 	"tg-recs-audit/internal/contract"
 )
+
+//go:embed russian_trusted_root_ca.pem
+var russianTrustedRootCA []byte
 
 const (
 	base = "https://iss.moex.com/iss"
@@ -42,7 +48,31 @@ type Client struct {
 }
 
 func New(cacheDir string, refresh bool) *Client {
-	return &Client{cacheDir: cacheDir, refresh: refresh, http: &http.Client{Timeout: 60 * time.Second}}
+	return &Client{cacheDir: cacheDir, refresh: refresh, http: httpClient()}
+}
+
+// httpClient добавляет корневой сертификат Минцифры только для клиента ISS:
+// с ноября 2026 iss.moex.com использует цепочку Russian Trusted Root CA,
+// которой нет в стандартном хранилище Linux. Остальные клиенты не затрагиваются,
+// проверка TLS остаётся включённой.
+func httpClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    rootCAs(),
+	}
+	return &http.Client{Timeout: 60 * time.Second, Transport: tr}
+}
+
+func rootCAs() *x509.CertPool {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(russianTrustedRootCA) {
+		panic("moexiss: не удалось разобрать встроенный сертификат Russian Trusted Root CA")
+	}
+	return pool
 }
 
 // --- PriceHistory ---------------------------------------------------------
