@@ -47,6 +47,46 @@ func Curve(s Strategy, ops []contract.Op, bench []contract.Bar, asOf time.Time) 
 	var out []Point
 	cash := s.Capital()
 	qty := map[string]float64{}
+	cost := map[string]float64{}
+	applyOp := func(o contract.Op) {
+		cash += o.Amount
+		switch o.Kind {
+		case "buy":
+			qty[o.SecID] += o.Qty
+			cost[o.SecID] += -o.Amount
+		case "sell":
+			if q := qty[o.SecID]; q > 0 {
+				cost[o.SecID] -= cost[o.SecID] * (o.Qty / q)
+			}
+			qty[o.SecID] -= o.Qty
+			if qty[o.SecID] <= 1e-9 {
+				delete(qty, o.SecID)
+				delete(cost, o.SecID)
+			}
+		case "amortization":
+			if c := cost[o.SecID] - o.Amount; c > 0 {
+				cost[o.SecID] = c
+			} else {
+				delete(cost, o.SecID)
+			}
+		}
+	}
+	evalPositions := func(d time.Time) float64 {
+		var total float64
+		for secid, q := range qty {
+			if q <= 1e-9 {
+				continue
+			}
+			if px, ok := s.Mark(secid, d); ok {
+				total += q * px
+			} else if c := cost[secid]; c > 0 {
+				// Нет рыночной оценки (например, новый выпуск ОФЗ до первого дня на TQOB):
+				// держим по себестоимости, чтобы график не падал до нуля.
+				total += c
+			}
+		}
+		return total
+	}
 	k := 0
 	for _, b := range bench {
 		if b.Day.Before(start) || !b.Day.Before(asOf) {
@@ -57,48 +97,19 @@ func Curve(s Strategy, ops []contract.Op, bench []contract.Bar, asOf time.Time) 
 		}
 		d := b.Day.Format(time.DateOnly)
 		for ; k < len(sorted) && sorted[k].Day <= d; k++ {
-			o := sorted[k]
-			cash += o.Amount
-			switch o.Kind {
-			case "buy":
-				qty[o.SecID] += o.Qty
-			case "sell":
-				qty[o.SecID] -= o.Qty
-			}
+			applyOp(sorted[k])
 		}
-		p := Point{Day: b.Day, Cash: cash, Bench: s.Capital() * b.Close / b0}
-		for secid, q := range qty {
-			if q > 1e-9 {
-				if px, ok := s.Mark(secid, b.Day); ok {
-					p.Positions += q * px
-				}
-			}
-		}
-		out = append(out, p)
+		out = append(out, Point{Day: b.Day, Cash: cash, Positions: evalPositions(b.Day), Bench: s.Capital() * b.Close / b0})
 	}
 	// Операции дней, за которые бара бенчмарка ещё нет (история ISS — после вечерней сессии),
 	// всё равно в счёте: последняя точка — по последнему известному бенчмарку.
 	if k < len(sorted) && len(out) > 0 {
 		last := out[len(out)-1]
 		for ; k < len(sorted) && sorted[k].Day < asOf.Format(time.DateOnly); k++ {
-			o := sorted[k]
-			cash += o.Amount
-			switch o.Kind {
-			case "buy":
-				qty[o.SecID] += o.Qty
-			case "sell":
-				qty[o.SecID] -= o.Qty
-			}
+			applyOp(sorted[k])
 		}
-		p := Point{Day: day(sorted[k-1].Day), Cash: cash, Bench: last.Bench}
-		for secid, q := range qty {
-			if q > 1e-9 {
-				if px, ok := s.Mark(secid, p.Day); ok {
-					p.Positions += q * px
-				}
-			}
-		}
-		out = append(out, p)
+		d := day(sorted[k-1].Day)
+		out = append(out, Point{Day: d, Cash: cash, Positions: evalPositions(d), Bench: last.Bench})
 	}
 	return out
 }
